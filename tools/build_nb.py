@@ -490,6 +490,7 @@ Notes on the chosen values:
 * **Quantization: Q8_0 (8-bit), as requested.** It is the largest 8-bit file that fits a T4. (Unsloth's `UD-Q8_K_XL` is 13.64 GB and would leave no room for the KV cache and buffers, so it is not used.)
 * `n_gpu_layers = -1` puts **all** 48 layers on the GPU. No CPU offload is planned: if the model does not fit, the notebook stops and explains instead of silently running layers on the CPU.
 * **KV cache stays f16** (`type_k`/`type_v = None`). The sliding-window design already keeps it near 1 GB at 32K context, so there is no need to quantize it.
+* **`swa_full = False` is required.** llama.cpp's built-in default is `swa_full = true`, which gives the 40 sliding-window layers a cache as long as the whole context. That makes the KV cache about **10.5 GiB at 32K** (5.3 GiB at 16K, 2.6 GiB at 8K), which can't fit next to the 11.8 GiB of weights. With `False`, those layers keep only their 1,024-token window, so the cache is about **1.1 GiB at 32K**. Answers are the same either way. A window-sized cache can't be cut back to an earlier point in a conversation, but this notebook never does that: `stream_generate()` (6.2) empties the cache before every reply.
 * `min_free_vram_mib` is checked **before** loading, so a GPU that is already partly used fails fast with a clear message instead of an out-of-memory error.
 * Sampling is Google's recommendation for Gemma 4 (`generation_config.json` of `google/gemma-4-12B-it`): temperature 1.0, top_p 0.95, top_k 64, for both modes. `min_p` is set to 0 explicitly (llama-cpp-python's default would be 0.05).
 * `revision` pins the exact repo commit, so the file can never silently change under us.
@@ -523,6 +524,7 @@ CONFIG = {
     "n_ubatch": 512,                         # physical batch sent to the GPU
     "flash_attn": True,                      # retried with False if the context cannot be created
     "type_k": None, "type_v": None,          # None = f16 KV cache
+    "swa_full": False,                       # window-sized cache for the 40 sliding-window layers (see the note above)
     "use_mmap": True,
     "seed": 42,
     "verbose_load_log": True,                # capture llama.cpp's load log to verify GPU offload
@@ -792,23 +794,42 @@ def free_model():
     gc.collect()
 
 
+LOG_KEYS = ("error", "fail", "out of memory", "cudamalloc", "alloc", "kv", "cache", "compute buffer",
+            "buffer size", "n_ctx", "swa", "offloaded")
+
+
+def why_it_failed(log: str, last=25) -> str:
+    """The lines of llama.cpp's load log that explain a failure (memory sizes, allocation errors)."""
+    lines = [l for l in log.splitlines() if any(k in l.lower() for k in LOG_KEYS)]
+    return "\n".join("    | " + l.strip() for l in lines[-last:]) or "    | (llama.cpp printed nothing useful)"
+
+
 def try_load(cfg: dict, n_ctx: int, flash_attn: bool):
     log_buf = io.StringIO()
     t0 = time.time()
-    with contextlib.redirect_stderr(log_buf):   # llama-cpp-python prints llama.cpp logs to sys.stderr
-        model = Llama(
-            model_path=str(MODEL_PATH),
-            n_gpu_layers=cfg["n_gpu_layers"],
-            n_ctx=n_ctx,
-            n_batch=cfg["n_batch"],
-            n_ubatch=cfg["n_ubatch"],
-            flash_attn=flash_attn,
-            type_k=cfg["type_k"], type_v=cfg["type_v"],
-            use_mmap=cfg["use_mmap"],
-            seed=cfg["seed"],
-            verbose=cfg["verbose_load_log"],
-        )
+    try:
+        with contextlib.redirect_stderr(log_buf):   # llama-cpp-python prints llama.cpp logs to sys.stderr
+            model = _new_llama(cfg, n_ctx, flash_attn)
+    except Exception as exc:
+        exc.load_log = log_buf.getvalue()           # keep the reason; it is printed by the loop below
+        raise
     return model, round(time.time() - t0, 2), log_buf.getvalue()
+
+
+def _new_llama(cfg: dict, n_ctx: int, flash_attn: bool):
+    return Llama(
+        model_path=str(MODEL_PATH),
+        n_gpu_layers=cfg["n_gpu_layers"],
+        n_ctx=n_ctx,
+        n_batch=cfg["n_batch"],
+        n_ubatch=cfg["n_ubatch"],
+        flash_attn=flash_attn,
+        type_k=cfg["type_k"], type_v=cfg["type_v"],
+        swa_full=cfg["swa_full"],
+        use_mmap=cfg["use_mmap"],
+        seed=cfg["seed"],
+        verbose=cfg["verbose_load_log"],
+    )
 
 
 free_model()
@@ -837,6 +858,7 @@ for n_ctx, fa in attempts:
         LOAD_REPORT["attempts"].append({"n_ctx": n_ctx, "flash_attn": fa, "ok": False,
                                         "error": f"{type(exc).__name__}: {exc}"})
         print(f"  FAILED: {type(exc).__name__}: {exc}")
+        print("  llama.cpp says:\n" + why_it_failed(getattr(exc, "load_log", "")))
         free_model()
 
 if llm is None:
@@ -2868,6 +2890,7 @@ md(r"""
 | `GPU offload is NOT supported` | A CPU-only wheel got installed | Make sure `--no-binary llama-cpp-python` is in the build command, delete the cached wheel folder on Drive, then Runtime → Restart session and run all |
 | Version shows old `llama_cpp` after install | The module was already imported in this kernel | Runtime → **Restart session**, then run all |
 | `unknown model architecture: 'gemma4'` | llama-cpp-python is older than needed | Check that `INSTALL_CFG['version']` is `0.3.38` and that the cached wheel matches |
+| `Failed to create llama_context` at every context size | The KV cache is full size (`swa_full` true, llama.cpp's default): about 10.5 GiB at 32K | Keep `CONFIG['swa_full'] = False` (3.1). The lines under each FAILED in 5.2 show the sizes llama.cpp tried |
 | `Only N MiB of VRAM is free` (stops before loading) | Another model is still loaded (for example after re-running cells) | `free_model()`, or Runtime → Restart session, then run all |
 | Loads only with 16K or 8K context (red FALLBACK banner) | 8-bit weights leave little VRAM for the 32K cache and buffers | Fine for chat and NL2SQL (prompts are about 3K tokens). For 32K, a smaller file (Q6_K, 9.8 GB) would fit easily, but that changes the quantization, so discuss it first |
 | `NOT caching the model on Drive` | Google Drive has less than 12.7 GB free | Optional. Free Drive space yourself, or keep downloading from Hugging Face each session |

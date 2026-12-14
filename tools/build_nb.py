@@ -2876,6 +2876,18 @@ if CHAT_UI["public_link"]:
     CHAT_APP.queue(default_concurrency_limit=1).launch(share=True, auth=(CHAT_UI["username"], pw), **launch_kw)
     print("Public link (valid ~72 h, while this session runs):", CHAT_APP.share_url)
 else:
+    if IN_COLAB:
+        # Colab shows the page through its own https proxy. Gradio would otherwise work out the page's address from
+        # the proxied request and can end up with an http:// or internal address, which the browser refuses inside
+        # the https notebook: the frame then stays empty. So ask Colab for the exact proxy address and give it to
+        # Gradio as root_path (a full URL is used as-is).
+        from google.colab import output
+        PROXY_URL = output.eval_js(f"google.colab.kernel.proxyPort({CHAT_UI['port']}, {{cache: false}})",
+                                   timeout_sec=60)
+        if not (isinstance(PROXY_URL, str) and PROXY_URL.startswith("https://")):
+            raise RuntimeError(f"Colab did not return a proxy address for port {CHAT_UI['port']} (got {PROXY_URL!r}). "
+                               "Set CHAT_UI['public_link'] = True and re-run this cell instead.")
+        launch_kw["root_path"] = PROXY_URL.rstrip("/")
     CHAT_APP.queue(default_concurrency_limit=1).launch(share=False, **launch_kw)
 
 
@@ -2898,7 +2910,6 @@ if status is None:
 print(f"Chat server is running ({status} on port {CHAT_UI['port']}).")
 if not CHAT_UI["public_link"]:
     if IN_COLAB:
-        from google.colab import output
         print("The chat page is shown below (only you can see it). For a full browser tab or a phone, set "
               "CHAT_UI['public_link'] = True and re-run this cell.")
         output.serve_kernel_port_as_iframe(CHAT_UI["port"], height=str(CHAT_UI["frame_height"]))
@@ -2923,6 +2934,7 @@ md(r"""
 | `unknown model architecture: 'gemma4'` | llama-cpp-python is older than needed | Check that `INSTALL_CFG['version']` is `0.3.38` and that the cached wheel matches |
 | `Failed to create llama_context` at every context size | The KV cache is full size (`swa_full` true, llama.cpp's default): about 10.5 GiB at 32K | Keep `CONFIG['swa_full'] = False` (3.1). The lines under each FAILED in 5.2 show the sizes llama.cpp tried |
 | Chat link opens a tab with `HTTP ERROR 404` | Colab's "open in a new tab" proxy link is blocked by Chrome's privacy rules | Use the page shown under cell 11.3, or set `CHAT_UI['public_link'] = True` for a link that opens in any tab |
+| Chat page area under 11.3 stays empty | The page loaded its settings from an `http://` address, which the browser blocks inside the https notebook | 11.3 now passes Colab's https proxy address to Gradio (`root_path`); if it is still empty, set `CHAT_UI['public_link'] = True` |
 | `Only N MiB of VRAM is free` (stops before loading) | Another model is still loaded (for example after re-running cells) | `free_model()`, or Runtime → Restart session, then run all |
 | Loads only with 16K or 8K context (red FALLBACK banner) | 8-bit weights leave little VRAM for the 32K cache and buffers | Fine for chat and NL2SQL (prompts are about 3K tokens). For 32K, a smaller file (Q6_K, 9.8 GB) would fit easily, but that changes the quantization, so discuss it first |
 | `NOT caching the model on Drive` | Google Drive has less than 12.7 GB free | Optional. Free Drive space yourself, or keep downloading from Hugging Face each session |

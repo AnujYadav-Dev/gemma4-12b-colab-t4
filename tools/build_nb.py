@@ -1386,10 +1386,12 @@ md(r"""
 
 A chat website for the model already loaded in this notebook (Sections 1-6 must have run).
 
-* **Run 11.1, 11.2, then 11.3.** 11.3 prints a link. Click **Open chat** to use it in a new browser tab.
-* **Private by default.** The link works only in your browser while you are signed in to this Colab session.
-* **Public link (optional).** Set `CHAT_UI["public_link"] = True` for a `https://....gradio.live` address (72 hours). It
-  asks for a password when the cell runs; the password is never stored in this file.
+* **Run 11.1, 11.2, then 11.3.** The chat page appears **inside the notebook**, under cell 11.3. Make it taller or
+  shorter with `CHAT_UI["frame_height"]`.
+* **Private by default.** Only you can see it, while you are signed in to this Colab session. (Colab's old "open in a
+  new tab" link no longer works in Chrome: browser privacy rules block it and the tab shows a 404.)
+* **Own browser tab or phone (optional).** Set `CHAT_UI["public_link"] = True` for a `https://....gradio.live` address
+  (72 hours) that opens anywhere. It asks for a password when the cell runs; the password is never stored in this file.
 * **One answer at a time.** The T4 serves one request at a time; a second user waits in a queue.
 * **To stop the page,** run `CHAT_APP.close()`. Re-running 11.3 restarts it.
 
@@ -1735,6 +1737,7 @@ import random, getpass, html, inspect, uuid
 CHAT_UI = {
     "port": 7860,
     "public_link": False,          # True = temporary https://....gradio.live link (password protected)
+    "frame_height": 900,           # height in pixels of the chat page shown inside the notebook
     "username": "gemma",
     "max_history_turns": 12,       # earlier exchanges sent back to the model (keeps the prompt inside n_ctx)
     "gpu_refresh_s": 2.0,          # how often the GPU readout updates
@@ -2623,6 +2626,12 @@ CSS += """
 .gpu .g span {display:block;}
 .gpu .g b {margin-right:3px;}
 .gpu.off {display:block;}
+@media (max-width: 1280px) {           /* narrow windows, and the page shown inside a Colab notebook */
+  #statusbar {gap:var(--s4) !important;}
+  .meter-top {flex-wrap:wrap; gap:0 var(--s1);}
+  .gpu {grid-template-columns:repeat(2, minmax(0, 1fr)); gap:var(--s1) var(--s3);}
+  .gpu .g span {display:inline; margin-right:var(--s1);}
+}
 
 /* ---------- thinking on vs off ---------- */
 #cmp-intro p {font-size:14px; color:var(--muted); margin:0 0 var(--s3);}
@@ -2702,6 +2711,7 @@ FONT_HEAD += """
 
 _old_app = globals().get("CHAT_APP")   # re-running this cell restarts the page
 if _old_app is not None:
+    print("Stopping the chat page started earlier, to start a fresh one ...")
     try:
         _old_app.close()
     except Exception:  # noqa: BLE001
@@ -2867,10 +2877,31 @@ if CHAT_UI["public_link"]:
     print("Public link (valid ~72 h, while this session runs):", CHAT_APP.share_url)
 else:
     CHAT_APP.queue(default_concurrency_limit=1).launch(share=False, **launch_kw)
+
+
+def server_answers(port: int, tries: int = 20) -> str | None:
+    """Ask the page's own server for its front page, so a broken page is reported here and not as a 404 later."""
+    import urllib.request
+    for _ in range(tries):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3) as r:
+                return f"HTTP {r.status}"
+        except Exception:  # noqa: BLE001  still starting
+            time.sleep(0.5)
+    return None
+
+
+status = server_answers(CHAT_UI["port"])
+if status is None:
+    raise RuntimeError(f"The chat server did not answer on port {CHAT_UI['port']}. Re-run this cell; if it fails "
+                       "again, use Runtime -> Restart session and run all cells.")
+print(f"Chat server is running ({status} on port {CHAT_UI['port']}).")
+if not CHAT_UI["public_link"]:
     if IN_COLAB:
         from google.colab import output
-        print("Private link (works only in your browser while this Colab session runs):")
-        output.serve_kernel_port_as_window(CHAT_UI["port"], anchor_text="Open chat")
+        print("The chat page is shown below (only you can see it). For a full browser tab or a phone, set "
+              "CHAT_UI['public_link'] = True and re-run this cell.")
+        output.serve_kernel_port_as_iframe(CHAT_UI["port"], height=str(CHAT_UI["frame_height"]))
     else:
         print("Chat running at", CHAT_APP.local_url)
 print("Saving to:", P["chats"].parent)
@@ -2891,6 +2922,7 @@ md(r"""
 | Version shows old `llama_cpp` after install | The module was already imported in this kernel | Runtime → **Restart session**, then run all |
 | `unknown model architecture: 'gemma4'` | llama-cpp-python is older than needed | Check that `INSTALL_CFG['version']` is `0.3.38` and that the cached wheel matches |
 | `Failed to create llama_context` at every context size | The KV cache is full size (`swa_full` true, llama.cpp's default): about 10.5 GiB at 32K | Keep `CONFIG['swa_full'] = False` (3.1). The lines under each FAILED in 5.2 show the sizes llama.cpp tried |
+| Chat link opens a tab with `HTTP ERROR 404` | Colab's "open in a new tab" proxy link is blocked by Chrome's privacy rules | Use the page shown under cell 11.3, or set `CHAT_UI['public_link'] = True` for a link that opens in any tab |
 | `Only N MiB of VRAM is free` (stops before loading) | Another model is still loaded (for example after re-running cells) | `free_model()`, or Runtime → Restart session, then run all |
 | Loads only with 16K or 8K context (red FALLBACK banner) | 8-bit weights leave little VRAM for the 32K cache and buffers | Fine for chat and NL2SQL (prompts are about 3K tokens). For 32K, a smaller file (Q6_K, 9.8 GB) would fit easily, but that changes the quantization, so discuss it first |
 | `NOT caching the model on Drive` | Google Drive has less than 12.7 GB free | Optional. Free Drive space yourself, or keep downloading from Hugging Face each session |

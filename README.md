@@ -70,7 +70,8 @@ The page also has:
    **Run all**. This builds the engine and saves the model to Drive. It needs about 13 GB free on Drive; with
    less, notebook 01 downloads the model each session instead.
 3. Open **`01_model_loading.ipynb`** on a **T4 GPU** runtime and run the sections in order. Section 11 starts
-   the chat page; click **Open chat**.
+   the chat page, which appears inside the notebook under the cell. For a separate browser tab or a phone, set
+   `CHAT_UI["public_link"] = True` in Section 11 to get a password-protected `gradio.live` link.
 
 There are no secrets to set: the model is public (Apache-2.0, not gated), so no Hugging Face token is needed,
 and none is stored anywhere in the code.
